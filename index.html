@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Noise Atlas — every music genre, searchable</title>
+  <meta name="description" content="Search thousands of music genres, preview a sample track and jump to a playlist. Fast, cached, works offline." />
+  <meta name="theme-color" content="#0b0d12" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="preconnect" href="https://p.scdn.co" crossorigin />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"></span>
+      <div>
+        <h1>Noise Atlas</h1>
+        <p class="sub" id="stats">Loading genres…</p>
+      </div>
+    </div>
+
+    <div class="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+      <input id="q" type="search" autocomplete="off" spellcheck="false"
+             placeholder="Search genres, artists, tracks…" aria-label="Search" />
+      <kbd>/</kbd>
+    </div>
+
+    <div class="actions">
+      <button id="random" class="btn" title="Random genre (R)">Random</button>
+      <button id="toggle-drawer" class="btn ghost" aria-expanded="false" aria-controls="drawer">Library</button>
+    </div>
+  </header>
+
+  <div class="toolbar">
+    <div class="seg" role="group" aria-label="Sort">
+      <button data-sort="popular" class="on">Popular</button>
+      <button data-sort="az">A–Z</button>
+    </div>
+    <nav id="letters" class="letters" aria-label="Jump to letter"></nav>
+  </div>
+
+  <main>
+    <div id="grid" class="grid"></div>
+    <div id="empty" class="empty" hidden>
+      <p>No genres match <strong id="empty-q"></strong>.</p>
+      <p class="muted">Try a shorter word, or search by artist or track.</p>
+    </div>
+    <div id="sentinel" class="sentinel" aria-hidden="true"></div>
+  </main>
+
+  <aside id="drawer" class="drawer" aria-label="Library" hidden>
+    <div class="drawer-head">
+      <div class="tabs" role="tablist">
+        <button role="tab" data-tab="history" aria-selected="true" class="on">History</button>
+        <button role="tab" data-tab="favorites" aria-selected="false">Favorites</button>
+      </div>
+      <button id="clear-tab" class="btn ghost small">Clear</button>
+    </div>
+    <ol id="list" class="list"></ol>
+  </aside>
+
+  <footer id="player" class="player" aria-live="polite">
+    <div class="now">
+      <span id="np-dot" class="dot"></span>
+      <div class="np-text">
+        <strong id="np-title">Pick a genre to start</strong>
+        <span id="np-sub" class="muted">Click any genre to hear a 30-second sample</span>
+      </div>
+    </div>
+    <div class="controls">
+      <button id="play" class="play" aria-label="Play" disabled>
+        <svg viewBox="0 0 24 24" id="play-icon"><path d="M8 5v14l11-7z"/></svg>
+      </button>
+      <div class="progress">
+        <span id="t-now">0:00</span>
+        <input id="seek" type="range" min="0" max="100" value="0" step="0.1" aria-label="Seek" />
+        <span id="t-end">0:00</span>
+      </div>
+    </div>
+    <div class="np-actions">
+      <button id="fav" class="btn ghost small" aria-pressed="false" title="Save to favorites (F)">☆ Save</button>
+      <a id="open" class="btn small" href="#" target="_blank" rel="noopener" hidden>Open playlist ↗</a>
+    </div>
+  </footer>
+
+  <audio id="audio" preload="none"></audio>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script src="app.js" defer></script>
+</body>
+</html>
