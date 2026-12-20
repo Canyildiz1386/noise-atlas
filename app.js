@@ -1,396 +1,441 @@
-/* Noise Atlas — static, no build step.
-   - Paints instantly from localStorage, then revalidates data/genres.json.
-   - Search runs on an in-memory index (no network per keystroke).
-   - Views: word cloud, treemap, bar chart — all share one filtered list.
-   - History, favorites and preferences live in localStorage.               */
-
 const DATA_URL = "data/genres.json";
-const CACHE_KEY = "noise-atlas:data:v1";
-const HIST_KEY = "noise-atlas:history:v1";
-const FAV_KEY = "noise-atlas:favorites:v1";
-const PREFS_KEY = "noise-atlas:prefs:v1";
-const HIST_MAX = 200;
-const CLOUD_PAGE = 240;
-const TREE_MAX = 420;
-const CHART_MAX = 60;
+const KEYS = {
+  data: "noise-atlas:data",
+  history: "noise-atlas:history",
+  saved: "noise-atlas:saved",
+  prefs: "noise-atlas:prefs",
+};
+const HISTORY_LIMIT = 200;
+const CLOUD_BATCH = 240;
+const TREEMAP_LIMIT = 420;
+const CHART_LIMIT = 60;
 
 const $ = (id) => document.getElementById(id);
-const els = {
-  q: $("q"), stats: $("stats"), letters: $("letters"), random: $("random"), empty: $("empty"), emptyQ: $("empty-q"),
+const audio = $("audio");
+const el = {
+  q: $("q"), stats: $("stats"), letters: $("letters"), random: $("random"),
   cloud: $("cloud"), map: $("map"), chart: $("chart"), sentinel: $("sentinel"),
-  list: $("list"), clearTab: $("clear-tab"), side: $("side"), np: $("np-art"),
+  empty: $("empty"), emptyQ: $("empty-q"),
+  title: $("np-title"), sub: $("np-sub"), rule: $("np-rule"),
   play: $("play"), playIcon: $("play-icon"), seek: $("seek"), tNow: $("t-now"), tEnd: $("t-end"),
-  npTitle: $("np-title"), npSub: $("np-sub"), fav: $("fav"), open: $("open"),
-  audio: $("audio"), toast: $("toast"),
+  fav: $("fav"), open: $("open"), list: $("list"), clear: $("clear-tab"), toast: $("toast"),
 };
 
-const store = {
-  get(key, fallback) {
-    try { const v = localStorage.getItem(key); return v == null ? fallback : JSON.parse(v); } catch { return fallback; }
-  },
-  set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* quota / private mode */ } },
-};
+function read(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw === null ? fallback : JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
 
-const prefs = store.get(PREFS_KEY, {});
+function write(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage full or disabled */ }
+}
+
+const prefs = read(KEYS.prefs, {});
 const state = {
-  all: [], byName: new Map(), view: [],
-  q: "", sort: prefs.sort || "popular", mode: prefs.mode || "cloud", letter: "",
-  shown: 0, meta: "", minSize: 0, maxSize: 1,
-  current: null, tab: "history",
-  history: store.get(HIST_KEY, []),
-  favorites: store.get(FAV_KEY, []),
+  all: [],
+  byName: new Map(),
+  view: [],
+  query: "",
+  sort: prefs.sort || "popular",
+  mode: prefs.mode || "cloud",
+  letter: "",
+  shown: 0,
+  meta: "",
+  min: 0,
+  max: 1,
+  current: null,
+  tab: "history",
+  history: read(KEYS.history, []),
+  saved: read(KEYS.saved, []),
 };
 
 /* ---------- data ---------- */
+
 function hydrate(payload) {
-  const idx = Object.fromEntries(payload.fields.map((k, i) => [k, i]));
-  return payload.genres.map((r) => {
+  const i = Object.fromEntries(payload.fields.map((f, n) => [f, n]));
+  return payload.genres.map((row) => {
     const g = {
-      n: r[idx.name], c: r[idx.color], s: r[idx.size], p: r[idx.playlist],
-      a: r[idx.artist], t: r[idx.track], u: r[idx.preview],
+      name: row[i.name],
+      color: row[i.color],
+      size: row[i.size],
+      playlist: row[i.playlist],
+      artist: row[i.artist],
+      track: row[i.track],
+      preview: row[i.preview],
     };
-    g.k = `${g.n} ${g.a} ${g.t}`.toLowerCase();
-    g.w = g.n.toLowerCase().split(/[\s-]+/).filter(Boolean); // words for "related"
+    g.text = `${g.name} ${g.artist} ${g.track}`.toLowerCase();
+    g.words = g.name.toLowerCase().split(/[\s-]+/).filter(Boolean);
     return g;
   });
 }
 
-function applyPayload(text, { fromCache }) {
+function load(text, cached) {
   const payload = JSON.parse(text);
   state.all = hydrate(payload);
-  state.byName = new Map(state.all.map((g) => [g.n, g]));
-  const sizes = state.all.map((g) => g.s);
-  state.minSize = Math.min(...sizes);
-  state.maxSize = Math.max(...sizes);
-  state.meta = `${payload.count.toLocaleString()} genres · data ${payload.version}` + (fromCache ? " · from cache" : "");
+  state.byName = new Map(state.all.map((g) => [g.name, g]));
+  const sizes = state.all.map((g) => g.size);
+  state.min = Math.min(...sizes);
+  state.max = Math.max(...sizes);
+  state.meta = `${payload.count.toLocaleString()} genres · ${payload.version}${cached ? " · cached" : ""}`;
   renderLetters();
   refresh();
 }
 
-async function loadData() {
-  const cached = localStorage.getItem(CACHE_KEY);
+async function fetchData() {
+  const cached = localStorage.getItem(KEYS.data);
   if (cached) {
-    try { applyPayload(cached, { fromCache: true }); } catch { localStorage.removeItem(CACHE_KEY); }
+    try { load(cached, true); } catch { localStorage.removeItem(KEYS.data); }
   }
   try {
     const res = await fetch(DATA_URL, { cache: "no-cache" });
-    if (!res.ok) throw new Error(res.status);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();
     if (text !== cached) {
-      applyPayload(text, { fromCache: false });
-      try { localStorage.removeItem(CACHE_KEY); localStorage.setItem(CACHE_KEY, text); } catch { /* over quota */ }
-    } else if (!state.all.length) {
-      applyPayload(text, { fromCache: false });
-    } else if (state.meta.endsWith(" · from cache")) {
-      state.meta = state.meta.replace(" · from cache", "");
+      load(text, false);
+      try {
+        localStorage.removeItem(KEYS.data);
+        localStorage.setItem(KEYS.data, text);
+      } catch { /* too big to cache, fine */ }
+    } else if (state.meta.endsWith(" · cached")) {
+      state.meta = state.meta.replace(" · cached", "");
       refresh();
     }
   } catch {
-    if (!state.all.length) els.stats.textContent = "Could not load genres. Check your connection and reload.";
+    if (!state.all.length) el.stats.textContent = "Could not load genres. Check your connection and reload.";
   }
 }
 
-/* ---------- filter & sort ---------- */
-function score(g, q) {
-  const n = g.n.toLowerCase();
-  if (n === q) return 100;
-  if (n.startsWith(q)) return 60;
-  if (g.w.some((w) => w.startsWith(q))) return 40;
-  if (n.includes(q)) return 20;
+/* ---------- filtering ---------- */
+
+function rank(g, q) {
+  const name = g.name.toLowerCase();
+  if (name === q) return 100;
+  if (name.startsWith(q)) return 60;
+  if (g.words.some((w) => w.startsWith(q))) return 40;
+  if (name.includes(q)) return 20;
   return 0;
 }
 
 function refresh() {
-  const q = state.q.trim().toLowerCase();
+  const q = state.query.trim().toLowerCase();
   let list = state.all;
+
   if (state.letter) {
     list = list.filter((g) => {
-      const c = g.n[0].toLowerCase();
-      return state.letter === "#" ? !/[a-z]/.test(c) : c === state.letter;
+      const first = g.name[0].toLowerCase();
+      return state.letter === "#" ? !/[a-z]/.test(first) : first === state.letter;
     });
   }
+
   if (q) {
     const terms = q.split(/\s+/);
-    list = list.filter((g) => terms.every((t) => g.k.includes(t)));
-    list = list.map((g) => ({ g, s: score(g, q) })).sort((a, b) => b.s - a.s || b.g.s - a.g.s).map((x) => x.g);
+    list = list.filter((g) => terms.every((t) => g.text.includes(t)));
+    list = list
+      .map((g) => ({ g, score: rank(g, q) }))
+      .sort((a, b) => b.score - a.score || b.g.size - a.g.size)
+      .map((x) => x.g);
   } else if (state.sort === "az") {
-    list = list.slice().sort((a, b) => a.n.localeCompare(b.n));
+    list = [...list].sort((a, b) => a.name.localeCompare(b.name));
   }
+
   state.view = list;
-  els.stats.textContent = q || state.letter
+  el.stats.textContent = q || state.letter
     ? `${list.length.toLocaleString()} matches · ${state.meta}`
     : state.meta;
   render(true);
 }
 
 /* ---------- views ---------- */
+
 function render(reset) {
-  els.empty.hidden = state.view.length !== 0;
-  els.emptyQ.textContent = state.q ? `“${state.q}”` : "";
-  els.cloud.hidden = state.mode !== "cloud";
-  els.map.hidden = state.mode !== "map";
-  els.chart.hidden = state.mode !== "chart";
-  els.sentinel.hidden = state.mode !== "cloud";
+  el.empty.hidden = state.view.length > 0;
+  el.emptyQ.textContent = state.query ? `“${state.query}”` : "";
+  el.cloud.hidden = state.mode !== "cloud";
+  el.map.hidden = state.mode !== "map";
+  el.chart.hidden = state.mode !== "chart";
+  el.sentinel.hidden = state.mode !== "cloud";
+
   if (state.mode === "cloud") renderCloud(reset);
-  else if (state.mode === "map") renderTreemap();
-  else renderChart();
-  renderFavMarks();
-  renderPlayingMarks();
+  if (state.mode === "map") renderTreemap();
+  if (state.mode === "chart") renderChart();
+  markAll();
 }
 
-function sizeToRem(s) {
-  const t = (s - state.minSize) / (state.maxSize - state.minSize || 1);
-  return (0.82 + t * 0.9).toFixed(3);
+function remSize(size) {
+  const t = (size - state.min) / (state.max - state.min || 1);
+  return (0.85 + t * 0.7).toFixed(3);
 }
 
-function highlight(name, q) {
-  const term = q.trim().toLowerCase().split(/\s+/)[0];
-  if (!term) return document.createTextNode(name);
-  const i = name.toLowerCase().indexOf(term);
-  if (i < 0) return document.createTextNode(name);
+function withHighlight(text, query) {
+  const term = query.trim().toLowerCase().split(/\s+/)[0];
+  const at = term ? text.toLowerCase().indexOf(term) : -1;
+  if (at < 0) return document.createTextNode(text);
   const frag = document.createDocumentFragment();
-  const m = document.createElement("mark");
-  m.textContent = name.slice(i, i + term.length);
-  frag.append(name.slice(0, i), m, name.slice(i + term.length));
+  const mark = document.createElement("mark");
+  mark.textContent = text.slice(at, at + term.length);
+  frag.append(text.slice(0, at), mark, text.slice(at + term.length));
   return frag;
 }
 
-function cloudCard(g) {
+function cloudItem(g) {
   const b = document.createElement("button");
   b.className = "g";
-  b.dataset.name = g.n;
-  b.style.setProperty("--c", g.c);
-  b.style.fontSize = `${sizeToRem(g.s)}rem`;
-  b.title = g.a ? `e.g. ${g.a} — “${g.t}”` : g.n;
-  b.append(highlight(g.n, state.q));
-  b.addEventListener("click", () => choose(g, { play: true }));
+  b.dataset.name = g.name;
+  b.style.setProperty("--c", g.color);
+  b.style.fontSize = `${remSize(g.size)}rem`;
+  b.title = g.artist ? `${g.artist} — ${g.track}` : g.name;
+  b.append(withHighlight(g.name, state.query));
+  b.addEventListener("click", () => choose(g, true));
   return b;
 }
 
 function renderCloud(reset) {
-  if (reset) { els.cloud.textContent = ""; state.shown = 0; }
-  const end = Math.min(state.view.length, state.shown + CLOUD_PAGE);
+  if (reset) {
+    el.cloud.textContent = "";
+    state.shown = 0;
+  }
+  const end = Math.min(state.view.length, state.shown + CLOUD_BATCH);
   const frag = document.createDocumentFragment();
-  for (let i = state.shown; i < end; i++) frag.append(cloudCard(state.view[i]));
-  els.cloud.append(frag);
+  for (let i = state.shown; i < end; i++) frag.append(cloudItem(state.view[i]));
+  el.cloud.append(frag);
   state.shown = end;
 }
 
-// Squarified-ish binary split: divides weight evenly, alternating direction.
-function treeLayout(items, x, y, w, h, horiz, out) {
+// Split the weight in half, alternate direction, recurse.
+function split(items, x, y, w, h, horizontal, out) {
   if (!items.length) return;
-  if (items.length === 1) { out.push({ g: items[0].g, x, y, w, h }); return; }
-  const total = items.reduce((s, it) => s + it.wt, 0);
-  let acc = 0, i = 0;
-  while (i < items.length - 1 && acc + items[i].wt <= total / 2) { acc += items[i].wt; i++; }
-  if (i === 0) { acc = items[0].wt; i = 1; }
-  const frac = acc / total;
-  const first = items.slice(0, i), rest = items.slice(i);
-  if (horiz) {
-    const w1 = w * frac;
-    treeLayout(first, x, y, w1, h, !horiz, out);
-    treeLayout(rest, x + w1, y, w - w1, h, !horiz, out);
+  if (items.length === 1) {
+    out.push({ g: items[0].g, x, y, w, h });
+    return;
+  }
+  const total = items.reduce((sum, it) => sum + it.weight, 0);
+  let acc = 0;
+  let i = 0;
+  while (i < items.length - 1 && acc + items[i].weight <= total / 2) {
+    acc += items[i].weight;
+    i++;
+  }
+  if (i === 0) {
+    acc = items[0].weight;
+    i = 1;
+  }
+  const part = acc / total;
+  const head = items.slice(0, i);
+  const tail = items.slice(i);
+  if (horizontal) {
+    const w1 = w * part;
+    split(head, x, y, w1, h, false, out);
+    split(tail, x + w1, y, w - w1, h, false, out);
   } else {
-    const h1 = h * frac;
-    treeLayout(first, x, y, w, h1, !horiz, out);
-    treeLayout(rest, x, y + h1, w, h - h1, !horiz, out);
+    const h1 = h * part;
+    split(head, x, y, w, h1, true, out);
+    split(tail, x, y + h1, w, h - h1, true, out);
   }
 }
 
 function renderTreemap() {
-  const top = state.view.slice(0, TREE_MAX);
-  const span = state.maxSize - state.minSize || 1;
-  const items = top.map((g) => ({ g, wt: Math.pow((g.s - state.minSize) / span * 0.9 + 0.1, 2) }));
+  const span = state.max - state.min || 1;
+  const items = state.view.slice(0, TREEMAP_LIMIT).map((g) => ({
+    g,
+    weight: Math.pow((g.size - state.min) / span * 0.9 + 0.1, 2),
+  }));
   const boxes = [];
-  treeLayout(items, 0, 0, 100, 100, true, boxes);
+  split(items, 0, 0, 100, 100, true, boxes);
+
   const frag = document.createDocumentFragment();
   for (const { g, x, y, w, h } of boxes) {
     const b = document.createElement("button");
     b.className = "tm";
-    b.dataset.name = g.n;
-    b.style.cssText = `left:${x}%;top:${y}%;width:${w}%;height:${h}%;--c:${g.c};`;
-    b.title = g.a ? `${g.n} — e.g. ${g.a} “${g.t}”` : g.n;
-    const label = document.createElement("span");
-    label.textContent = g.n;
-    b.append(label);
-    if (w * h > 60) {
-      const sub = document.createElement("small");
-      sub.textContent = g.a || "";
-      b.append(sub);
+    b.dataset.name = g.name;
+    b.style.cssText = `left:${x}%;top:${y}%;width:${w}%;height:${h}%;--c:${g.color};font-size:${Math.max(11, Math.min(17, Math.sqrt(w * h) * 0.8))}px`;
+    b.title = g.artist ? `${g.name} — ${g.artist} “${g.track}”` : g.name;
+    const name = document.createElement("span");
+    name.textContent = g.name;
+    b.append(name);
+    if (w * h > 50 && g.artist) {
+      const artist = document.createElement("small");
+      artist.textContent = g.artist;
+      b.append(artist);
     }
-    b.style.fontSize = `${Math.max(10, Math.min(18, Math.sqrt(w * h) * 0.9))}px`;
-    b.addEventListener("click", () => choose(g, { play: true }));
+    b.addEventListener("click", () => choose(g, true));
     frag.append(b);
   }
-  els.map.textContent = "";
-  els.map.append(frag);
+  el.map.textContent = "";
+  el.map.append(frag);
 }
 
 function renderChart() {
-  const top = state.view.slice(0, CHART_MAX);
-  const span = state.maxSize - state.minSize || 1;
-  els.chart.textContent = "";
-  for (const g of top) {
+  const span = state.max - state.min || 1;
+  const frag = document.createDocumentFragment();
+  for (const g of state.view.slice(0, CHART_LIMIT)) {
     const row = document.createElement("button");
     row.className = "bar";
-    row.dataset.name = g.n;
-    row.style.setProperty("--c", g.c);
-    const lbl = document.createElement("span");
-    lbl.className = "lbl";
-    lbl.textContent = g.n;
+    row.dataset.name = g.name;
+    row.style.setProperty("--c", g.color);
+
+    const label = document.createElement("span");
+    label.className = "lbl";
+    label.textContent = g.name;
+
     const track = document.createElement("span");
     track.className = "track";
     const fill = document.createElement("span");
     fill.className = "fill";
     track.append(fill);
-    const val = document.createElement("span");
-    val.className = "val";
-    val.textContent = g.s;
-    row.append(lbl, track, val);
-    row.addEventListener("click", () => choose(g, { play: true }));
-    els.chart.append(row);
-    requestAnimationFrame(() => { fill.style.width = `${8 + ((g.s - state.minSize) / span) * 92}%`; });
+
+    const value = document.createElement("span");
+    value.className = "val";
+    value.textContent = g.size;
+
+    row.append(label, track, value);
+    row.addEventListener("click", () => choose(g, true));
+    frag.append(row);
+    requestAnimationFrame(() => {
+      fill.style.width = `${8 + ((g.size - state.min) / span) * 92}%`;
+    });
   }
-  if (!top.length) return;
+  el.chart.textContent = "";
+  el.chart.append(frag);
 }
 
 function renderLetters() {
-  const letters = ["#", ..."abcdefghijklmnopqrstuvwxyz"];
-  const present = new Set(state.all.map((g) => (/[a-z]/i.test(g.n[0]) ? g.n[0].toLowerCase() : "#")));
-  els.letters.textContent = "";
-  for (const L of letters) {
+  const present = new Set(state.all.map((g) => (/[a-z]/i.test(g.name[0]) ? g.name[0].toLowerCase() : "#")));
+  el.letters.textContent = "";
+  for (const L of ["#", ..."abcdefghijklmnopqrstuvwxyz"]) {
     if (!present.has(L)) continue;
     const b = document.createElement("button");
     b.textContent = L;
-    if (state.letter === L) b.classList.add("on");
+    b.classList.toggle("on", state.letter === L);
     b.addEventListener("click", () => {
       state.letter = state.letter === L ? "" : L;
       renderLetters();
       refresh();
     });
-    els.letters.append(b);
+    el.letters.append(b);
   }
 }
 
-// Infinite scroll for the cloud view.
 new IntersectionObserver((entries) => {
-  if (entries.some((e) => e.isIntersecting) && state.mode === "cloud" && state.shown < state.view.length) render(false);
-}, { rootMargin: "800px 0px" }).observe(els.sentinel);
+  if (entries.some((e) => e.isIntersecting) && state.mode === "cloud" && state.shown < state.view.length) {
+    renderCloud(false);
+    markAll();
+  }
+}, { rootMargin: "800px 0px" }).observe(el.sentinel);
 
-function renderFavMarks() {
-  document.querySelectorAll("[data-name]").forEach((b) => {
-    b.classList.toggle("fav", state.favorites.includes(b.dataset.name));
+function markAll() {
+  const playing = !audio.paused && state.current;
+  document.querySelectorAll("[data-name]").forEach((node) => {
+    const name = node.dataset.name;
+    node.classList.toggle("selected", !!state.current && name === state.current.name);
+    node.classList.toggle("playing", !!playing && name === state.current.name);
+    node.classList.toggle("fav", state.saved.includes(name));
   });
 }
 
-function renderPlayingMarks() {
-  const cur = state.current && state.current.n;
-  const playing = !els.audio.paused;
-  document.querySelectorAll("[data-name]").forEach((b) => {
-    const isCur = b.dataset.name === cur;
-    b.classList.toggle("playing", isCur && playing);
-    b.classList.toggle("selected", isCur);
-  });
+/* ---------- playback ---------- */
+
+function clock(seconds) {
+  if (!isFinite(seconds)) return "0:00";
+  return `${Math.floor(seconds / 60)}:${Math.floor(seconds % 60).toString().padStart(2, "0")}`;
 }
 
-/* ---------- playback & selection ---------- */
-function fmt(sec) {
-  if (!isFinite(sec)) return "0:00";
-  return `${Math.floor(sec / 60)}:${Math.floor(sec % 60).toString().padStart(2, "0")}`;
+function setPlaying(on) {
+  el.playIcon.innerHTML = on ? '<path d="M6 5h4v14H6zM14 5h4v14h-4z"/>' : '<path d="M8 5v14l11-7z"/>';
+  el.play.setAttribute("aria-label", on ? "Pause" : "Play");
+  markAll();
 }
 
-function setPlayingUI(on) {
-  els.playIcon.innerHTML = on ? '<path d="M6 5h4v14H6zM14 5h4v14h-4z"/>' : '<path d="M8 5v14l11-7z"/>';
-  els.play.setAttribute("aria-label", on ? "Pause" : "Play");
-  els.np.classList.toggle("live", on);
-  renderPlayingMarks();
-}
-
-function choose(g, { play }) {
+function choose(g, playNow) {
   state.current = g;
-  pushHistory(g.n);
-  els.np.style.setProperty("--c", g.c);
-  els.npTitle.textContent = g.n;
-  els.npSub.textContent = g.a ? `${g.a} — ${g.t}` : "No sample preview for this genre";
-  els.play.disabled = !g.u;
-  els.open.hidden = !g.p;
-  if (g.p) els.open.href = `https://open.spotify.com/playlist/${g.p}`;
-  updateFavButton();
-  renderPlayingMarks();
-  if (state.tab !== "favorites") renderList();
-  if (play && g.u) {
-    if (els.audio.src !== g.u) { els.audio.src = g.u; els.seek.value = 0; }
-    els.audio.play().catch(() => toast("Preview unavailable right now"));
-  } else if (play) {
-    toast("No preview for this genre — open its playlist instead");
+  remember(g.name);
+  el.title.textContent = g.name;
+  el.sub.textContent = g.artist ? `${g.artist} — ${g.track}` : "No sample for this genre.";
+  el.rule.style.setProperty("--c", g.color);
+  el.play.disabled = !g.preview;
+  el.open.hidden = !g.playlist;
+  if (g.playlist) el.open.href = `https://open.spotify.com/playlist/${g.playlist}`;
+  syncSaveButton();
+  if (state.tab !== "saved") renderList();
+  markAll();
+
+  if (playNow && g.preview) {
+    if (audio.src !== g.preview) {
+      audio.src = g.preview;
+      el.seek.value = 0;
+    }
+    audio.play().catch(() => notify("Preview unavailable right now"));
+  } else if (playNow) {
+    notify("No sample for this genre. Open its playlist instead.");
   }
 }
 
 function togglePlay() {
-  if (!state.current) return randomGenre();
-  if (els.audio.paused) {
-    if (!state.current.u) return toast("No preview for this genre");
-    if (els.audio.src !== state.current.u) els.audio.src = state.current.u;
-    els.audio.play().catch(() => toast("Preview unavailable right now"));
-  } else {
-    els.audio.pause();
-  }
+  if (!state.current) return shuffle();
+  if (!audio.paused) return audio.pause();
+  if (!state.current.preview) return notify("No sample for this genre.");
+  if (audio.src !== state.current.preview) audio.src = state.current.preview;
+  audio.play().catch(() => notify("Preview unavailable right now"));
 }
 
-els.audio.addEventListener("play", () => setPlayingUI(true));
-els.audio.addEventListener("pause", () => setPlayingUI(false));
-els.audio.addEventListener("ended", () => setPlayingUI(false));
-els.audio.addEventListener("loadedmetadata", () => { els.tEnd.textContent = fmt(els.audio.duration); });
-els.audio.addEventListener("timeupdate", () => {
-  const d = els.audio.duration || 0;
-  els.tNow.textContent = fmt(els.audio.currentTime);
-  if (d) els.seek.value = (els.audio.currentTime / d) * 100;
+audio.addEventListener("play", () => setPlaying(true));
+audio.addEventListener("pause", () => setPlaying(false));
+audio.addEventListener("ended", () => setPlaying(false));
+audio.addEventListener("loadedmetadata", () => { el.tEnd.textContent = clock(audio.duration); });
+audio.addEventListener("timeupdate", () => {
+  el.tNow.textContent = clock(audio.currentTime);
+  if (audio.duration) el.seek.value = (audio.currentTime / audio.duration) * 100;
 });
-els.seek.addEventListener("input", () => {
-  const d = els.audio.duration;
-  if (d) els.audio.currentTime = (els.seek.value / 100) * d;
+el.seek.addEventListener("input", () => {
+  if (audio.duration) audio.currentTime = (el.seek.value / 100) * audio.duration;
 });
-els.play.addEventListener("click", togglePlay);
+el.play.addEventListener("click", togglePlay);
 
-function randomGenre() {
+function shuffle() {
   const pool = state.view.length ? state.view : state.all;
-  if (pool.length) choose(pool[Math.floor(Math.random() * pool.length)], { play: true });
+  if (pool.length) choose(pool[Math.floor(Math.random() * pool.length)], true);
 }
-els.random.addEventListener("click", randomGenre);
+el.random.addEventListener("click", shuffle);
 
-/* ---------- history, favorites, related ---------- */
-function pushHistory(name) {
-  state.history = [{ n: name, t: Date.now() }, ...state.history.filter((h) => h.n !== name)].slice(0, HIST_MAX);
-  store.set(HIST_KEY, state.history);
+/* ---------- history, saved, related ---------- */
+
+function remember(name) {
+  state.history = [{ name, at: Date.now() }, ...state.history.filter((h) => h.name !== name)].slice(0, HISTORY_LIMIT);
+  write(KEYS.history, state.history);
 }
 
-function toggleFavorite(name) {
-  state.favorites = state.favorites.includes(name) ? state.favorites.filter((n) => n !== name) : [name, ...state.favorites];
-  store.set(FAV_KEY, state.favorites);
-  updateFavButton();
-  renderFavMarks();
+function toggleSaved(name) {
+  state.saved = state.saved.includes(name)
+    ? state.saved.filter((n) => n !== name)
+    : [name, ...state.saved];
+  write(KEYS.saved, state.saved);
+  syncSaveButton();
+  markAll();
   renderList();
 }
 
-function updateFavButton() {
-  const on = !!state.current && state.favorites.includes(state.current.n);
-  els.fav.setAttribute("aria-pressed", String(on));
-  els.fav.textContent = on ? "★ Saved" : "☆ Save";
-  els.fav.disabled = !state.current;
+function syncSaveButton() {
+  const on = !!state.current && state.saved.includes(state.current.name);
+  el.fav.setAttribute("aria-pressed", String(on));
+  el.fav.textContent = on ? "Saved" : "Save";
+  el.fav.disabled = !state.current;
 }
 
-els.fav.addEventListener("click", () => state.current && toggleFavorite(state.current.n));
+el.fav.addEventListener("click", () => state.current && toggleSaved(state.current.name));
 
-function relatedTo(g) {
+function related(g) {
   if (!g) return [];
-  const words = g.w.filter((w) => w.length > 2);
+  const words = g.words.filter((w) => w.length > 2);
   return state.all
-    .filter((o) => o !== g && words.some((w) => o.w.includes(w)))
-    .sort((a, b) => b.s - a.s)
+    .filter((o) => o !== g && words.some((w) => o.words.includes(w)))
+    .sort((a, b) => b.size - a.size)
     .slice(0, 40);
 }
 
-function timeAgo(ts) {
+function ago(ts) {
   const s = Math.round((Date.now() - ts) / 1000);
   if (s < 60) return "just now";
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
@@ -399,136 +444,163 @@ function timeAgo(ts) {
 }
 
 function renderList() {
-  let items;
+  let rows;
   let empty;
   if (state.tab === "history") {
-    items = state.history.map((h) => ({ g: state.byName.get(h.n), when: timeAgo(h.t) }));
+    rows = state.history.map((h) => ({ g: state.byName.get(h.name), when: ago(h.at) }));
     empty = "Genres you open will show up here.";
-  } else if (state.tab === "favorites") {
-    items = state.favorites.map((n) => ({ g: state.byName.get(n), when: "" }));
-    empty = "Tap ☆ Save on a genre to keep it here.";
+  } else if (state.tab === "saved") {
+    rows = state.saved.map((n) => ({ g: state.byName.get(n), when: "" }));
+    empty = "Hit Save on a genre to keep it here.";
   } else {
-    items = relatedTo(state.current).map((g) => ({ g, when: "" }));
+    rows = related(state.current).map((g) => ({ g, when: "" }));
     empty = "Pick a genre to see related ones.";
   }
-  items = items.filter((x) => x.g);
-  els.list.textContent = "";
-  if (!items.length) {
+  rows = rows.filter((r) => r.g);
+
+  el.list.textContent = "";
+  if (!rows.length) {
     const li = document.createElement("li");
     li.className = "note";
     li.textContent = empty;
-    els.list.append(li);
+    el.list.append(li);
     return;
   }
-  for (const { g, when } of items) {
+
+  for (const { g, when } of rows) {
     const li = document.createElement("li");
-    const sw = document.createElement("span");
-    sw.className = "swatch";
-    sw.style.setProperty("--c", g.c);
-    const btn = document.createElement("button");
-    btn.className = "name";
-    const span = document.createElement("span");
-    span.textContent = g.n;
-    btn.append(span);
-    btn.addEventListener("click", () => choose(g, { play: true }));
-    const w = document.createElement("span");
-    w.className = "when";
-    w.textContent = when;
-    li.append(sw, btn, w);
+
+    const swatch = document.createElement("span");
+    swatch.className = "swatch";
+    swatch.style.setProperty("--c", g.color);
+
+    const name = document.createElement("button");
+    name.className = "name";
+    const label = document.createElement("span");
+    label.textContent = g.name;
+    name.append(label);
+    name.addEventListener("click", () => choose(g, true));
+
+    const time = document.createElement("span");
+    time.className = "when";
+    time.textContent = when;
+
+    li.append(swatch, name, time);
+
     if (state.tab !== "related") {
       const x = document.createElement("button");
       x.className = "x";
-      x.setAttribute("aria-label", `Remove ${g.n}`);
+      x.setAttribute("aria-label", `Remove ${g.name}`);
       x.textContent = "×";
       x.addEventListener("click", () => {
         if (state.tab === "history") {
-          state.history = state.history.filter((h) => h.n !== g.n);
-          store.set(HIST_KEY, state.history);
+          state.history = state.history.filter((h) => h.name !== g.name);
+          write(KEYS.history, state.history);
           renderList();
         } else {
-          toggleFavorite(g.n);
+          toggleSaved(g.name);
         }
       });
       li.append(x);
     }
-    els.list.append(li);
+    el.list.append(li);
   }
 }
 
-document.querySelectorAll(".tabs [data-tab]").forEach((b) => {
+document.querySelectorAll("[data-tab]").forEach((b) => {
   b.addEventListener("click", () => {
     state.tab = b.dataset.tab;
-    document.querySelectorAll(".tabs [data-tab]").forEach((x) => {
-      x.classList.toggle("on", x === b);
-      x.setAttribute("aria-selected", String(x === b));
+    document.querySelectorAll("[data-tab]").forEach((t) => {
+      t.classList.toggle("on", t === b);
+      t.setAttribute("aria-selected", String(t === b));
     });
     renderList();
   });
 });
 
-els.clearTab.addEventListener("click", () => {
-  if (state.tab === "history") { state.history = []; store.set(HIST_KEY, []); }
-  else if (state.tab === "favorites") { state.favorites = []; store.set(FAV_KEY, []); }
-  renderFavMarks();
-  updateFavButton();
+el.clear.addEventListener("click", () => {
+  if (state.tab === "history") {
+    state.history = [];
+    write(KEYS.history, []);
+  } else if (state.tab === "saved") {
+    state.saved = [];
+    write(KEYS.saved, []);
+  }
+  syncSaveButton();
+  markAll();
   renderList();
 });
 
 /* ---------- controls ---------- */
-let qTimer = 0;
-els.q.addEventListener("input", () => {
-  state.q = els.q.value;
-  clearTimeout(qTimer);
-  qTimer = setTimeout(refresh, 40);
+
+let searchTimer = 0;
+el.q.addEventListener("input", () => {
+  state.query = el.q.value;
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(refresh, 40);
 });
-els.q.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && state.view[0]) choose(state.view[0], { play: true });
-  if (e.key === "Escape") { els.q.value = ""; state.q = ""; refresh(); els.q.blur(); }
+el.q.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && state.view[0]) choose(state.view[0], true);
+  if (e.key === "Escape") {
+    el.q.value = "";
+    state.query = "";
+    el.q.blur();
+    refresh();
+  }
 });
 
-function setActive(selector, attr, value) {
-  document.querySelectorAll(selector).forEach((x) => x.classList.toggle("on", x.dataset[attr] === value));
+function activate(selector, key, value) {
+  document.querySelectorAll(selector).forEach((b) => b.classList.toggle("on", b.dataset[key] === value));
 }
 
 document.querySelectorAll("[data-view]").forEach((b) => {
   b.addEventListener("click", () => {
     state.mode = b.dataset.view;
-    store.set(PREFS_KEY, { ...store.get(PREFS_KEY, {}), mode: state.mode });
-    setActive("[data-view]", "view", state.mode);
+    write(KEYS.prefs, { ...read(KEYS.prefs, {}), mode: state.mode });
+    activate("[data-view]", "view", state.mode);
     render(true);
   });
 });
+
 document.querySelectorAll("[data-sort]").forEach((b) => {
   b.addEventListener("click", () => {
     state.sort = b.dataset.sort;
-    store.set(PREFS_KEY, { ...store.get(PREFS_KEY, {}), sort: state.sort });
-    setActive("[data-sort]", "sort", state.sort);
+    write(KEYS.prefs, { ...read(KEYS.prefs, {}), sort: state.sort });
+    activate("[data-sort]", "sort", state.sort);
     refresh();
   });
 });
-setActive("[data-view]", "view", state.mode);
-setActive("[data-sort]", "sort", state.sort);
+
+activate("[data-view]", "view", state.mode);
+activate("[data-sort]", "sort", state.sort);
 
 document.addEventListener("keydown", (e) => {
-  if (e.target.matches("input, textarea")) return;
-  if (e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.key === "/") { e.preventDefault(); els.q.focus(); }
-  else if (e.key === " ") { e.preventDefault(); togglePlay(); }
-  else if (e.key === "r" || e.key === "R") randomGenre();
-  else if (e.key === "f" || e.key === "F") state.current && toggleFavorite(state.current.n);
+  if (e.target.matches("input, textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "/") {
+    e.preventDefault();
+    el.q.focus();
+  } else if (e.key === " ") {
+    e.preventDefault();
+    togglePlay();
+  } else if (e.key === "r" || e.key === "R") {
+    shuffle();
+  } else if (e.key === "f" || e.key === "F") {
+    if (state.current) toggleSaved(state.current.name);
+  }
 });
 
-function toast(msg) {
-  els.toast.textContent = msg;
-  els.toast.hidden = false;
-  clearTimeout(toast.t);
-  toast.t = setTimeout(() => { els.toast.hidden = true; }, 2200);
+function notify(message) {
+  el.toast.textContent = message;
+  el.toast.hidden = false;
+  clearTimeout(notify.timer);
+  notify.timer = setTimeout(() => { el.toast.hidden = true; }, 2200);
 }
 
-/* ---------- boot ---------- */
-loadData().then(() => {
-  const last = state.history[0] && state.byName.get(state.history[0].n);
-  if (last && !state.current) choose(last, { play: false });
+/* ---------- start ---------- */
+
+fetchData().then(() => {
+  const last = state.history[0] && state.byName.get(state.history[0].name);
+  if (last && !state.current) choose(last, false);
 });
 
 if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {

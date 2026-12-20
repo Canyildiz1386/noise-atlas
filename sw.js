@@ -1,11 +1,9 @@
-// Offline support and fast repeat visits.
-// Network-first: a deployed update always wins when online, so users never
-// keep running old code. The cache is used only when the network fails.
-const VERSION = "noise-atlas-v3";
-const SHELL = ["./", "index.html", "styles.css", "app.js", "icon.svg", "data/genres.json"];
+// Network first, so a new deploy always wins. The cache only fills in when offline.
+const VERSION = "noise-atlas-v4";
+const FILES = ["./", "index.html", "styles.css", "app.js", "icon.svg", "data/genres.json"];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (e) => {
@@ -18,7 +16,7 @@ self.addEventListener("activate", (e) => {
 
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
-  if (e.request.method !== "GET" || url.origin !== location.origin) return; // Spotify audio/CDN: network only
+  if (e.request.method !== "GET" || url.origin !== location.origin) return;
 
   e.respondWith(
     fetch(e.request)
