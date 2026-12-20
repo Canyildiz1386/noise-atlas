@@ -1,7 +1,7 @@
 // Offline + instant repeat visits.
 // App shell: cache-first (updated in the background).
 // Genre data: stale-while-revalidate, so a return visit paints from disk immediately.
-const VERSION = "noise-atlas-v1";
+const VERSION = "noise-atlas-v2";
 const SHELL = ["./", "index.html", "styles.css", "app.js", "icon.svg", "data/genres.json"];
 
 self.addEventListener("install", (e) => {
