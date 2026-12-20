@@ -1,5 +1,5 @@
 // Network first, so a new deploy always wins. The cache only fills in when offline.
-const VERSION = "noise-atlas-v4";
+const VERSION = "noise-atlas-v5";
 const FILES = ["./", "index.html", "styles.css", "app.js", "icon.svg", "data/genres.json"];
 
 self.addEventListener("install", (e) => {
@@ -21,7 +21,10 @@ self.addEventListener("fetch", (e) => {
   e.respondWith(
     fetch(e.request)
       .then((res) => {
-        if (res.ok) caches.open(VERSION).then((c) => c.put(e.request, res.clone()));
+        if (res.ok) {
+          const copy = res.clone(); // clone now, before the page reads the body
+          caches.open(VERSION).then((c) => c.put(e.request, copy));
+        }
         return res;
       })
       .catch(() => caches.match(e.request, { ignoreSearch: true }))
