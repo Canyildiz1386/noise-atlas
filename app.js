@@ -18,7 +18,7 @@ const el = {
   empty: $("empty"), emptyQ: $("empty-q"),
   title: $("np-title"), sub: $("np-sub"), rule: $("np-rule"),
   play: $("play"), playIcon: $("play-icon"), seek: $("seek"), tNow: $("t-now"), tEnd: $("t-end"),
-  fav: $("fav"), open: $("open"), list: $("list"), clear: $("clear-tab"), toast: $("toast"),
+  fav: $("fav"), open: $("open"), artists: $("artists"), list: $("list"), clear: $("clear-tab"), toast: $("toast"),
 };
 
 function read(key, fallback) {
@@ -452,6 +452,9 @@ function renderList() {
   } else if (state.tab === "saved") {
     rows = state.saved.map((n) => ({ g: state.byName.get(n), when: "" }));
     empty = "Hit Save on a genre to keep it here.";
+  } else if (state.tab === "artists") {
+    rows = artistRows(state.current);
+    empty = "Pick a genre to see its artists.";
   } else {
     rows = related(state.current).map((g) => ({ g, when: "" }));
     empty = "Pick a genre to see related ones.";
@@ -467,7 +470,7 @@ function renderList() {
     return;
   }
 
-  for (const { g, when } of rows) {
+  for (const { g, when, text } of rows) {
     const li = document.createElement("li");
 
     const swatch = document.createElement("span");
@@ -477,7 +480,7 @@ function renderList() {
     const name = document.createElement("button");
     name.className = "name";
     const label = document.createElement("span");
-    label.textContent = g.name;
+    label.textContent = text || g.name;
     name.append(label);
     name.addEventListener("click", () => choose(g, true));
 
@@ -487,7 +490,7 @@ function renderList() {
 
     li.append(swatch, name, time);
 
-    if (state.tab !== "related") {
+    if (state.tab === "history" || state.tab === "saved") {
       const x = document.createElement("button");
       x.className = "x";
       x.setAttribute("aria-label", `Remove ${g.name}`);
@@ -505,7 +508,42 @@ function renderList() {
     }
     el.list.append(li);
   }
+
+  if (state.tab === "artists" && state.current) {
+    const li = document.createElement("li");
+    li.className = "note";
+    const link = document.createElement("a");
+    link.href = `https://open.spotify.com/search/${encodeURIComponent(state.current.name)}/artists`;
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.textContent = `All ${state.current.name} artists on Spotify ↗`;
+    li.append(link);
+    el.list.append(li);
+  }
 }
+
+// One sample artist per genre is all the data has, so this lists the
+// sample artists of the current genre and its related genres.
+function artistRows(g) {
+  if (!g) return [];
+  const seen = new Set();
+  const rows = [];
+  for (const other of [g, ...related(g)]) {
+    if (!other.artist || seen.has(other.artist)) continue;
+    seen.add(other.artist);
+    rows.push({ g: other, when: other.name, text: other.artist });
+  }
+  return rows;
+}
+
+el.artists.addEventListener("click", () => {
+  state.tab = "artists";
+  document.querySelectorAll("[data-tab]").forEach((t) => {
+    t.classList.toggle("on", t.dataset.tab === "artists");
+    t.setAttribute("aria-selected", String(t.dataset.tab === "artists"));
+  });
+  renderList();
+});
 
 document.querySelectorAll("[data-tab]").forEach((b) => {
   b.addEventListener("click", () => {
